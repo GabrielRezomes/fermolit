@@ -1,0 +1,1446 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FermoLit — Suivi de fermentation</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧪</text></svg>" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.3.1",
+        "react/jsx-runtime": "https://esm.sh/react@18.3.1/jsx-runtime",
+        "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+        "recharts": "https://esm.sh/recharts@2.12.7?deps=react@18.3.1,react-dom@18.3.1",
+        "lucide-react": "https://esm.sh/lucide-react@0.383.0?deps=react@18.3.1"
+      }
+    }
+  </script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    #loading { display: flex; align-items: center; justify-content: center; min-height: 100vh; color: #57534e; font-size: 14px; }
+  </style>
+</head>
+<body class="bg-stone-50">
+  <div id="root"><div id="loading">Chargement de l'application…</div></div>
+
+  <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+  <script type="text/babel" data-type="module" data-presets="react">
+    import React, { useState, useEffect } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+    import { LayoutDashboard, FlaskConical, Package, Plus, X, AlertTriangle, CheckCircle2, Clock, Activity, MapPin, Truck, Trash2, ChevronLeft, Loader2, Beaker, Pencil, Users, Phone, Mail } from 'lucide-react';
+
+    const VINDRY = "Vindry-sur-Turdine";
+
+    const MAT_TYPES = [
+      { id: 'son_ble', name: 'Son de blé', unit: 'kg', usedIn: ['F1'], color: '#d97706' },
+      { id: 'lactoserum', name: 'Lactosérum', unit: 'L', usedIn: ['F1', 'FermoLit'], color: '#fbbf24' },
+      { id: 'melasse', name: 'Mélasse de canne', unit: 'kg', usedIn: ['F1', 'FermoLit'], color: '#92400e' },
+      { id: 'levures', name: 'Levures de bière', unit: 'kg', usedIn: ['F1'], color: '#a16207' },
+      { id: 'eau', name: 'Eau', unit: 'L', usedIn: ['FermoLit'], color: '#0891b2' },
+    ];
+
+    const TOL = {
+      F1: {
+        temperature: { min: 24, max: 28, target: 26, unit: '°C', label: 'Température' },
+        ph: { min: 3.5, max: 6.5, target: 5, unit: '', label: 'pH' },
+        redox: { min: -300, max: 200, target: -100, unit: 'mV', label: 'Redox' },
+        conductivity: { min: 5, max: 20, target: 12, unit: 'mS/cm', label: 'Conductivité' },
+        brix: { min: 8, max: 25, target: 15, unit: '°Bx', label: 'Brix' },
+      },
+      FermoLit: {
+        temperature: { min: 22, max: 32, target: 28, unit: '°C', label: 'Température' },
+        ph: { min: 3, max: 5.5, target: 4, unit: '', label: 'pH' },
+        redox: { min: -300, max: 100, target: -150, unit: 'mV', label: 'Redox' },
+        conductivity: { min: 5, max: 25, target: 15, unit: 'mS/cm', label: 'Conductivité' },
+        brix: { min: 3, max: 15, target: 8, unit: '°Bx', label: 'Brix' },
+      }
+    };
+
+    const GMP = [
+      "Nettoyage et désinfection du fermenteur",
+      "Vérification & calibration des sondes",
+      "Pesée et contrôle des matières premières",
+      "Enregistrement des numéros de lot MP",
+      "Inspection visuelle du milieu avant inoculation",
+      "Étiquetage du batch (n°, date, opérateur)",
+      "Contrôle qualité final avant validation"
+    ];
+
+    const STATUSES = ['Planifié', 'En cours', 'Terminé', 'Non conforme'];
+    const STATUS_STYLE = {
+      'Planifié': 'bg-slate-100 text-slate-700 ring-slate-300',
+      'En cours': 'bg-emerald-100 text-emerald-700 ring-emerald-300',
+      'Terminé': 'bg-blue-100 text-blue-700 ring-blue-300',
+      'Non conforme': 'bg-red-100 text-red-700 ring-red-300',
+    };
+
+    const PARAMS = ['temperature', 'ph', 'redox', 'conductivity', 'brix'];
+
+    const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('fr-FR') : '—';
+    const fmtDateTime = (ts) => ts ? new Date(ts).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+    const daysBetween = (a, b) => Math.floor((b - a) / 86400000);
+    const toDateInput = (ts) => new Date(ts).toISOString().slice(0, 10);
+    const toDateTimeInput = (ts) => {
+      const d = new Date(ts);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
+
+    const matType = (id) => MAT_TYPES.find(m => m.id === id);
+
+    function allocateFIFO(materials, typeId, quantity) {
+      const lots = materials
+        .filter(m => m.typeId === typeId && m.quantityRemaining > 0)
+        .sort((a, b) => a.deliveryDate - b.deliveryDate);
+      const allocations = [];
+      let remaining = +quantity;
+      for (const lot of lots) {
+        if (remaining <= 0) break;
+        const take = Math.min(lot.quantityRemaining, remaining);
+        if (take > 0) {
+          allocations.push({ materialId: lot.id, quantity: take, unit: lot.unit, lotNumber: lot.lotNumber });
+          remaining -= take;
+        }
+      }
+      return { allocations, shortage: Math.max(0, +remaining.toFixed(3)) };
+    }
+
+    function totalStockForType(materials, typeId) {
+      return materials
+        .filter(m => m.typeId === typeId)
+        .reduce((sum, m) => sum + m.quantityRemaining, 0);
+    }
+
+    const checkTol = (stage, param, value) => {
+      const t = TOL[stage]?.[param];
+      if (!t || value == null || isNaN(value)) return 'unknown';
+      if (value < t.min || value > t.max) return 'out';
+      return 'ok';
+    };
+
+    const genId = (p) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const genCode = (stage, batches) => {
+      const y = new Date().getFullYear();
+      const n = batches.filter(b => b.stage === stage).length + 1;
+      return `${stage}-${y}-${String(n).padStart(3, '0')}`;
+    };
+
+    function seed() {
+      const now = Date.now();
+      const D = 86400000;
+      const suppliers = [
+        { id: genId('sup'), name: 'Moulin Marion', address: 'Pont-de-Vaux, Ain (01)', distanceKm: 92, contactName: 'Jean Marion', contactPhone: '03 85 30 12 45', contactEmail: 'contact@moulin-marion.fr', notes: 'Fournisseur de son de blé bio.' },
+        { id: genId('sup'), name: 'Laiterie Saint-Denis-de-Cabanne', address: 'Saint-Denis-de-Cabanne, Loire (42)', distanceKm: 38, contactName: '', contactPhone: '04 77 64 22 18', contactEmail: '', notes: 'Sous-produit de fromagerie.' },
+        { id: genId('sup'), name: 'Cristal Union', address: 'Souppes-sur-Loing, Seine-et-Marne (77)', distanceKm: 480, contactName: 'Service commercial', contactPhone: '', contactEmail: 'pro@cristal-union.fr', notes: 'Livraison palette.' },
+        { id: genId('sup'), name: 'Brasserie Stéphanoise', address: 'Saint-Étienne, Loire (42)', distanceKm: 78, contactName: '', contactPhone: '', contactEmail: '', notes: 'Levures fraîches récupérées en fin de cycle.' },
+        { id: genId('sup'), name: 'Réseau communal Vindry', address: VINDRY + ', Rhône (69)', distanceKm: 0, contactName: '', contactPhone: '', contactEmail: '', notes: 'Eau du réseau, déchlorée sur site.' },
+      ];
+
+      const materials = [
+        { id: genId('mat'), typeId: 'son_ble', lotNumber: 'SB-2026-042', supplierId: suppliers[0].id, weight: 500, volume: null, quality: 'Bio, calibre fin', deliveryDate: now - 12*D, quantityRemaining: 350, initialQuantity: 500, unit: 'kg' },
+        { id: genId('mat'), typeId: 'lactoserum', lotNumber: 'LC-2026-118', supplierId: suppliers[1].id, weight: null, volume: 1000, quality: 'Doux, filtré', deliveryDate: now - 8*D, quantityRemaining: 720, initialQuantity: 1000, unit: 'L' },
+        { id: genId('mat'), typeId: 'melasse', lotNumber: 'ML-2026-007', supplierId: suppliers[2].id, weight: 400, volume: null, quality: 'Standard alimentaire', deliveryDate: now - 25*D, quantityRemaining: 280, initialQuantity: 400, unit: 'kg' },
+        { id: genId('mat'), typeId: 'levures', lotNumber: 'LV-2026-014', supplierId: suppliers[3].id, weight: 10, volume: null, quality: 'Saccharomyces cerevisiae, sèche active', deliveryDate: now - 5*D, quantityRemaining: 7.5, initialQuantity: 10, unit: 'kg' },
+        { id: genId('mat'), typeId: 'eau', lotNumber: 'EAU-2026-Q2', supplierId: suppliers[4].id, weight: null, volume: 5000, quality: 'Eau potable, déchlorée sur site', deliveryDate: now - 2*D, quantityRemaining: 4200, initialQuantity: 5000, unit: 'L' },
+      ];
+
+      const f1Start = now - 12*D;
+      const measurements = [];
+      for (let i = 0; i < 12; i++) {
+        measurements.push({
+          timestamp: f1Start + i*D + 9*3600000,
+          temperature: 26 + (Math.sin(i/2) * 0.8) + (Math.random() - 0.5) * 0.4,
+          ph: 5.8 - i*0.15 + (Math.random() - 0.5) * 0.1,
+          redox: -80 - i*8 + (Math.random() - 0.5) * 20,
+          conductivity: 10 + i*0.3 + (Math.random() - 0.5) * 0.5,
+          brix: 18 - i*0.6 + (Math.random() - 0.5) * 0.3,
+          notes: i === 5 ? 'Odeur caractéristique, mycélium visible' : ''
+        });
+      }
+
+      const batches = [
+        {
+          id: genId('btc'), code: 'F1-2026-001', stage: 'F1', status: 'Terminé',
+          operatorName: 'M. Durand', startDate: now - 45*D, plannedDuration: 30, actualEndDate: now - 14*D,
+          targetTemp: 26, materialsConsumed: [], yieldKg: 165,
+          containerVolume: 200, f1VolumeAdded: null,
+          measurements: [],
+          events: [{ timestamp: now - 14*D, type: 'validation', description: 'Validation finale — conforme' }],
+          gmpChecklist: GMP.map(item => ({ item, checked: true, checkedAt: now - 45*D })),
+          notes: 'Premier batch série 2026. Rendement standard.'
+        },
+        {
+          id: genId('btc'), code: 'F1-2026-002', stage: 'F1', status: 'En cours',
+          operatorName: 'M. Durand', startDate: f1Start, plannedDuration: 30, actualEndDate: null,
+          targetTemp: 26, containerVolume: 200, f1VolumeAdded: null,
+          materialsConsumed: [
+            { materialId: materials[0].id, quantity: 80, unit: 'kg' },
+            { materialId: materials[1].id, quantity: 120, unit: 'L' },
+            { materialId: materials[2].id, quantity: 40, unit: 'kg' },
+            { materialId: materials[3].id, quantity: 1.5, unit: 'kg' },
+          ],
+          yieldKg: null, measurements,
+          events: [
+            { timestamp: f1Start, type: 'creation', description: 'Inoculation effectuée' },
+            { timestamp: f1Start + 5*D, type: 'observation', description: 'Mycélium en développement' },
+          ],
+          gmpChecklist: GMP.map((item, i) => ({ item, checked: i < 6, checkedAt: i < 6 ? f1Start : null })),
+          notes: ''
+        },
+        {
+          id: genId('btc'), code: 'FERMOLIT-2026-003', stage: 'FermoLit', status: 'Planifié',
+          operatorName: 'Mme Lefèvre', startDate: Date.now() + 5*D, plannedDuration: 7, actualEndDate: null,
+          targetTemp: 28, materialsConsumed: [], yieldKg: null,
+          containerVolume: 1000, f1VolumeAdded: 150,
+          measurements: [], events: [],
+          gmpChecklist: GMP.map(item => ({ item, checked: false, checkedAt: null })),
+          notes: 'À planifier avec F1-2026-001 comme intrant.'
+        },
+      ];
+
+      return { suppliers, materials, batches };
+    }
+
+    function load(key) {
+      try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; }
+      catch (e) { return null; }
+    }
+    function save(key, data) {
+      try { localStorage.setItem(key, JSON.stringify(data)); } catch (e) {}
+    }
+
+    function App() {
+      const [view, setView] = useState('dashboard');
+      const [suppliers, setSuppliers] = useState([]);
+      const [materials, setMaterials] = useState([]);
+      const [batches, setBatches] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [selectedBatchId, setSelectedBatchId] = useState(null);
+      const [modal, setModal] = useState(null);
+      const [confirmState, setConfirmState] = useState(null);
+      const [toast, setToast] = useState(null);
+
+      useEffect(() => {
+        let s = load('suppliers');
+        let m = load('materials');
+        let b = load('batches');
+        if (!s || !m || !b) {
+          const seeded = seed();
+          s = seeded.suppliers; m = seeded.materials; b = seeded.batches;
+          save('suppliers', s); save('materials', m); save('batches', b);
+        }
+        setSuppliers(s); setMaterials(m); setBatches(b); setLoading(false);
+      }, []);
+
+      const showToast = (message, type = 'success') => {
+        setToast({ message, type });
+        setTimeout(() => setToast(null), 3000);
+      };
+
+      const askConfirm = (message, onConfirm, danger = true) => {
+        setConfirmState({ message, onConfirm, danger });
+      };
+
+      const persistSuppliers = (s) => { setSuppliers(s); save('suppliers', s); };
+      const persistMaterials = (m) => { setMaterials(m); save('materials', m); };
+      const persistBatches = (b) => { setBatches(b); save('batches', b); };
+
+      const upsertSupplier = (sup) => {
+        const exists = suppliers.some(s => s.id === sup.id);
+        const updated = exists ? suppliers.map(s => s.id === sup.id ? sup : s) : [...suppliers, sup];
+        persistSuppliers(updated);
+        setModal(null);
+        showToast(exists ? 'Fournisseur modifié' : 'Fournisseur ajouté');
+      };
+
+      const deleteSupplier = (id) => {
+        const used = materials.filter(m => m.supplierId === id);
+        if (used.length > 0) {
+          showToast(`Impossible : ${used.length} lot${used.length > 1 ? 's' : ''} de matière première référence${used.length > 1 ? 'nt' : ''} ce fournisseur.`, 'error');
+          return;
+        }
+        askConfirm('Supprimer définitivement ce fournisseur ?', () => {
+          persistSuppliers(suppliers.filter(s => s.id !== id));
+          showToast('Fournisseur supprimé');
+        });
+      };
+
+      const upsertMaterial = (mat) => {
+        const exists = materials.some(m => m.id === mat.id);
+        const updated = exists ? materials.map(m => m.id === mat.id ? mat : m) : [...materials, mat];
+        persistMaterials(updated);
+        setModal(null);
+        showToast(exists ? 'Lot modifié' : 'Lot ajouté');
+      };
+
+      const deleteMaterial = (id) => {
+        askConfirm('Supprimer ce lot ? Les batchs qui le référencent garderont la trace mais ce lot ne sera plus utilisable.', () => {
+          persistMaterials(materials.filter(m => m.id !== id));
+          showToast('Lot supprimé');
+        });
+      };
+
+      const updateBatch = (batchUpdates) => {
+        const target = batches.find(b => b.id === batchUpdates.id);
+        if (!target) return;
+        const updated = { ...target, ...batchUpdates };
+        persistBatches(batches.map(b => b.id === updated.id ? updated : b));
+      };
+
+      const deleteBatch = (id, code) => {
+        askConfirm(`Supprimer le batch ${code} ?`, () => {
+          persistBatches(batches.filter(b => b.id !== id));
+          setSelectedBatchId(null);
+          showToast('Batch supprimé');
+        });
+      };
+
+      const upsertMeasurement = (data, idx) => {
+        const batch = batches.find(b => b.id === selectedBatchId);
+        if (!batch) return;
+        let newMeasurements;
+        let extraEvent = null;
+        if (idx != null) {
+          newMeasurements = batch.measurements.map((m, i) => i === idx ? data : m);
+        } else {
+          newMeasurements = [...batch.measurements, data];
+          const hasOut = PARAMS.some(p => checkTol(batch.stage, p, data[p]) === 'out');
+          if (hasOut && batch.status === 'En cours') {
+            extraEvent = { timestamp: Date.now(), type: 'alerte', description: 'Paramètre(s) hors tolérance enregistré(s)' };
+          }
+        }
+        newMeasurements.sort((a, b) => a.timestamp - b.timestamp);
+        persistBatches(batches.map(b => b.id === batch.id ? {
+          ...b, measurements: newMeasurements,
+          events: extraEvent ? [...b.events, extraEvent] : b.events
+        } : b));
+        setModal(null);
+        showToast(idx != null ? 'Mesure modifiée' : 'Mesure enregistrée');
+      };
+
+      const deleteMeasurement = (idx) => {
+        askConfirm('Supprimer cette mesure ?', () => {
+          const batch = batches.find(b => b.id === selectedBatchId);
+          if (!batch) return;
+          const newMeasurements = batch.measurements.filter((_, i) => i !== idx);
+          persistBatches(batches.map(b => b.id === batch.id ? { ...b, measurements: newMeasurements } : b));
+          showToast('Mesure supprimée');
+        });
+      };
+
+      const resetData = () => {
+        askConfirm('Réinitialiser TOUTES les données (fournisseurs, matières, batchs) ?', () => {
+          const s = seed();
+          persistSuppliers(s.suppliers); persistMaterials(s.materials); persistBatches(s.batches);
+          setSelectedBatchId(null); setView('dashboard');
+          showToast('Données réinitialisées');
+        });
+      };
+
+      if (loading) return (
+        <div className="min-h-screen flex items-center justify-center bg-stone-50">
+          <Loader2 className="animate-spin text-emerald-600" size={32} />
+        </div>
+      );
+
+      const selectedBatch = batches.find(b => b.id === selectedBatchId);
+
+      return (
+        <div className="min-h-screen bg-stone-50 text-stone-900 flex">
+          <aside className="w-56 bg-stone-900 text-stone-100 flex flex-col shrink-0">
+            <div className="p-5 border-b border-stone-800">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500 flex items-center justify-center">
+                  <Beaker size={18} className="text-stone-900" />
+                </div>
+                <div>
+                  <div className="font-semibold text-sm">FermoLit</div>
+                  <div className="text-xs text-stone-400">Suivi de fermentation</div>
+                </div>
+              </div>
+            </div>
+            <nav className="flex-1 p-3 space-y-1">
+              {[
+                { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
+                { id: 'batches', label: 'Batchs', icon: FlaskConical },
+                { id: 'materials', label: 'Matières premières', icon: Package },
+                { id: 'suppliers', label: 'Fournisseurs', icon: Users },
+              ].map(item => (
+                <button key={item.id}
+                  onClick={() => { setView(item.id); setSelectedBatchId(null); }}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition ${view === item.id && !selectedBatchId ? 'bg-emerald-600 text-white' : 'text-stone-300 hover:bg-stone-800'}`}>
+                  <item.icon size={16} />{item.label}
+                </button>
+              ))}
+            </nav>
+            <div className="p-3 border-t border-stone-800">
+              <button onClick={resetData} className="w-full text-xs text-stone-400 hover:text-stone-200 px-3 py-2">Réinitialiser les données</button>
+              <div className="text-[10px] text-stone-500 px-3 mt-2">Site : {VINDRY}</div>
+            </div>
+          </aside>
+
+          <main className="flex-1 overflow-x-hidden">
+            {selectedBatch ? (
+              <BatchDetail batch={selectedBatch} materials={materials} suppliers={suppliers}
+                onBack={() => setSelectedBatchId(null)}
+                onUpdateBatch={updateBatch}
+                onEditBatchMeta={() => setModal({ type: 'editBatch' })}
+                onDelete={() => deleteBatch(selectedBatch.id, selectedBatch.code)}
+                onAddMeasurement={() => setModal({ type: 'measurement' })}
+                onEditMeasurement={(idx, data) => setModal({ type: 'measurement', initial: { idx, data } })}
+                onDeleteMeasurement={deleteMeasurement} />
+            ) : view === 'dashboard' ? (
+              <Dashboard batches={batches} materials={materials} onSelectBatch={setSelectedBatchId} onNav={setView} />
+            ) : view === 'batches' ? (
+              <BatchesList batches={batches} onSelect={setSelectedBatchId} onNew={() => setModal({ type: 'newBatch' })} onDelete={(id, code) => deleteBatch(id, code)} />
+            ) : view === 'suppliers' ? (
+              <SuppliersList suppliers={suppliers} materials={materials}
+                onNew={() => setModal({ type: 'supplier' })}
+                onEdit={(s) => setModal({ type: 'supplier', initial: s })}
+                onDelete={deleteSupplier} />
+            ) : (
+              <MaterialsList materials={materials} suppliers={suppliers}
+                onNew={() => setModal({ type: 'material' })}
+                onEdit={(m) => setModal({ type: 'material', initial: m })}
+                onDelete={deleteMaterial} />
+            )}
+          </main>
+
+          {modal?.type === 'newBatch' && (
+            <NewBatchModal materials={materials} suppliers={suppliers} batches={batches}
+              onClose={() => setModal(null)}
+              onCreate={(newBatch, updatedMaterials) => {
+                persistBatches([...batches, newBatch]);
+                persistMaterials(updatedMaterials);
+                setModal(null); setSelectedBatchId(newBatch.id);
+                showToast('Batch créé');
+              }}
+              showToast={showToast} />
+          )}
+          {modal?.type === 'material' && (
+            <MaterialModal initial={modal.initial} suppliers={suppliers} onClose={() => setModal(null)} onSave={upsertMaterial} showToast={showToast} />
+          )}
+          {modal?.type === 'supplier' && (
+            <SupplierModal initial={modal.initial} onClose={() => setModal(null)} onSave={upsertSupplier} showToast={showToast} />
+          )}
+          {modal?.type === 'editBatch' && selectedBatch && (
+            <EditBatchModal batch={selectedBatch} onClose={() => setModal(null)}
+              onSave={(updates) => { updateBatch({ id: selectedBatch.id, ...updates }); setModal(null); showToast('Batch modifié'); }} />
+          )}
+          {modal?.type === 'measurement' && selectedBatch && (
+            <MeasurementModal stage={selectedBatch.stage} initial={modal.initial} onClose={() => setModal(null)} onSave={upsertMeasurement} />
+          )}
+
+          {confirmState && (
+            <ConfirmDialog message={confirmState.message} danger={confirmState.danger}
+              onConfirm={() => { confirmState.onConfirm(); setConfirmState(null); }}
+              onCancel={() => setConfirmState(null)} />
+          )}
+          {toast && <Toast message={toast.message} type={toast.type} />}
+        </div>
+      );
+    }
+
+    function Toast({ message, type }) {
+      const styles = { success: 'bg-emerald-600 text-white', error: 'bg-red-600 text-white', info: 'bg-stone-800 text-white' };
+      return (
+        <div className={`fixed bottom-6 right-6 px-4 py-3 rounded-lg shadow-lg text-sm font-medium ${styles[type] || styles.success} z-[60] flex items-center gap-2`}>
+          {type === 'error' ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+          {message}
+        </div>
+      );
+    }
+
+    function ConfirmDialog({ message, danger, onConfirm, onCancel }) {
+      return (
+        <div className="fixed inset-0 bg-stone-900/50 flex items-center justify-center p-4 z-[55]" onClick={onCancel}>
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="p-5">
+              <div className="flex items-start gap-3">
+                <div className={`p-2 rounded-full ${danger ? 'bg-red-100' : 'bg-amber-100'}`}>
+                  <AlertTriangle size={18} className={danger ? 'text-red-600' : 'text-amber-600'} />
+                </div>
+                <div className="flex-1">
+                  <h3 className="font-semibold text-stone-900 mb-1">Confirmation</h3>
+                  <p className="text-sm text-stone-600">{message}</p>
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 px-5 pb-5">
+              <button onClick={onCancel} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-md">Annuler</button>
+              <button onClick={onConfirm} className={`px-4 py-2 text-sm text-white rounded-md font-medium ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-amber-600 hover:bg-amber-700'}`}>
+                {danger ? 'Supprimer' : 'Confirmer'}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function Dashboard({ batches, materials, onSelectBatch, onNav }) {
+      const active = batches.filter(b => b.status === 'En cours');
+      const planned = batches.filter(b => b.status === 'Planifié');
+      const completed = batches.filter(b => b.status === 'Terminé');
+      const nonconform = batches.filter(b => b.status === 'Non conforme');
+      const lowStock = materials.filter(m => m.quantityRemaining < m.initialQuantity * 0.25);
+
+      const alerts = [];
+      active.forEach(b => {
+        if (b.measurements.length === 0) return;
+        const last = b.measurements[b.measurements.length - 1];
+        PARAMS.forEach(p => {
+          if (checkTol(b.stage, p, last[p]) === 'out') {
+            alerts.push({ batchId: b.id, batchCode: b.code, param: TOL[b.stage][p].label, value: last[p], unit: TOL[b.stage][p].unit });
+          }
+        });
+      });
+
+      return (
+        <div className="p-8">
+          <header className="mb-6">
+            <h1 className="text-2xl font-semibold">Tableau de bord</h1>
+            <p className="text-sm text-stone-500 mt-1">Vue d'ensemble — production FermoLit</p>
+          </header>
+          <div className="grid grid-cols-4 gap-4 mb-6">
+            <KPI label="Batchs en cours" value={active.length} icon={Activity} color="emerald" />
+            <KPI label="Planifiés" value={planned.length} icon={Clock} color="slate" />
+            <KPI label="Terminés (2026)" value={completed.length} icon={CheckCircle2} color="blue" />
+            <KPI label="Non conformes" value={nonconform.length} icon={AlertTriangle} color="red" />
+          </div>
+          {alerts.length > 0 && (
+            <div className="mb-6 bg-red-50 border border-red-200 rounded-lg p-4">
+              <div className="flex items-center gap-2 text-red-800 font-medium text-sm mb-2">
+                <AlertTriangle size={16} />{alerts.length} paramètre{alerts.length > 1 ? 's' : ''} hors tolérance
+              </div>
+              <div className="space-y-1">
+                {alerts.map((a, i) => (
+                  <button key={i} onClick={() => onSelectBatch(a.batchId)} className="text-sm text-red-700 hover:text-red-900 hover:underline block">
+                    {a.batchCode} — {a.param} : {a.value?.toFixed(2)}{a.unit}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-6">
+            <div className="col-span-2 bg-white rounded-lg border border-stone-200 p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-medium">Batchs actifs</h2>
+                <button onClick={() => onNav('batches')} className="text-xs text-emerald-700 hover:text-emerald-900">Voir tout →</button>
+              </div>
+              {active.length === 0 ? (
+                <p className="text-sm text-stone-500 py-4">Aucun batch actif.</p>
+              ) : (
+                <div className="space-y-3">
+                  {active.map(b => {
+                    const elapsed = daysBetween(b.startDate, Date.now());
+                    const pct = Math.min(100, (elapsed / b.plannedDuration) * 100);
+                    return (
+                      <button key={b.id} onClick={() => onSelectBatch(b.id)} className="w-full text-left p-3 rounded-lg border border-stone-200 hover:border-emerald-400 hover:bg-emerald-50/40 transition">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-medium text-sm">{b.code}</span>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full ring-1 ${STATUS_STYLE[b.status]}`}>{b.stage}</span>
+                        </div>
+                        <div className="text-xs text-stone-500 mb-2">Jour {elapsed}/{b.plannedDuration} — {b.operatorName}</div>
+                        <div className="h-1.5 bg-stone-100 rounded-full overflow-hidden">
+                          <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct}%` }} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="bg-white rounded-lg border border-stone-200 p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-medium">Stock</h2>
+                <button onClick={() => onNav('materials')} className="text-xs text-emerald-700 hover:text-emerald-900">Voir tout →</button>
+              </div>
+              {lowStock.length > 0 && (
+                <div className="mb-3 text-xs text-amber-700 bg-amber-50 px-2 py-1.5 rounded border border-amber-200">
+                  {lowStock.length} matière{lowStock.length > 1 ? 's' : ''} en stock bas
+                </div>
+              )}
+              <div className="space-y-2">
+                {materials.slice(0, 5).map(m => {
+                  const pct = (m.quantityRemaining / m.initialQuantity) * 100;
+                  const t = matType(m.typeId);
+                  return (
+                    <div key={m.id}>
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="text-stone-700">{t?.name}</span>
+                        <span className={`tabular-nums ${pct < 25 ? 'text-red-600' : 'text-stone-500'}`}>{m.quantityRemaining.toFixed(0)} {m.unit}</span>
+                      </div>
+                      <div className="h-1 bg-stone-100 rounded-full">
+                        <div className={`h-full rounded-full ${pct < 25 ? 'bg-red-500' : pct < 50 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function KPI({ label, value, icon: Icon, color }) {
+      const colors = {
+        emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        slate: 'bg-slate-50 text-slate-700 border-slate-200',
+        blue: 'bg-blue-50 text-blue-700 border-blue-200',
+        red: 'bg-red-50 text-red-700 border-red-200',
+      };
+      return (
+        <div className={`p-4 rounded-lg border ${colors[color]}`}>
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs uppercase tracking-wide font-medium opacity-80">{label}</span>
+            <Icon size={16} />
+          </div>
+          <div className="text-2xl font-semibold tabular-nums">{value}</div>
+        </div>
+      );
+    }
+
+    function BatchesList({ batches, onSelect, onNew, onDelete }) {
+      const [filter, setFilter] = useState('all');
+      const filtered = filter === 'all' ? batches : batches.filter(b => b.status === filter || b.stage === filter);
+      return (
+        <div className="p-8">
+          <header className="flex items-center justify-between mb-6">
+            <div>
+              <h1 className="text-2xl font-semibold">Batchs</h1>
+              <p className="text-sm text-stone-500 mt-1">{batches.length} batch{batches.length > 1 ? 's' : ''} · Cliquez "Ouvrir" pour modifier le détail</p>
+            </div>
+            <button onClick={onNew} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-md text-sm font-medium flex items-center gap-2">
+              <Plus size={16} /> Nouveau batch
+            </button>
+          </header>
+          <div className="flex gap-2 mb-4 text-sm flex-wrap">
+            {['all', 'F1', 'FermoLit', ...STATUSES].map(f => (
+              <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded-md ${filter === f ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-50'}`}>
+                {f === 'all' ? 'Tous' : f}
+              </button>
+            ))}
+          </div>
+          <div className="bg-white rounded-lg border border-stone-200 overflow-x-auto">
+            <table className="w-full text-sm min-w-[900px]">
+              <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+                <tr>
+                  <th className="text-left px-4 py-3">Code</th>
+                  <th className="text-left px-4 py-3">Étape</th>
+                  <th className="text-left px-4 py-3">Statut</th>
+                  <th className="text-left px-4 py-3">Démarrage</th>
+                  <th className="text-left px-4 py-3">Durée</th>
+                  <th className="text-left px-4 py-3">Opérateur</th>
+                  <th className="text-left px-4 py-3">Mesures</th>
+                  <th className="px-4 py-3 w-40"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {filtered.length === 0 ? (
+                  <tr><td colSpan="8" className="px-4 py-8 text-center text-stone-400">Aucun batch</td></tr>
+                ) : filtered.map(b => (
+                  <tr key={b.id} className="hover:bg-stone-50">
+                    <td className="px-4 py-3 font-medium cursor-pointer" onClick={() => onSelect(b.id)}>{b.code}</td>
+                    <td className="px-4 py-3"><span className={`text-xs px-2 py-0.5 rounded ${b.stage === 'F1' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>{b.stage}</span></td>
+                    <td className="px-4 py-3"><span className={`text-xs px-2 py-0.5 rounded-full ring-1 ${STATUS_STYLE[b.status]}`}>{b.status}</span></td>
+                    <td className="px-4 py-3 text-stone-600 tabular-nums">{fmtDate(b.startDate)}</td>
+                    <td className="px-4 py-3 text-stone-600">{b.plannedDuration} j</td>
+                    <td className="px-4 py-3 text-stone-600">{b.operatorName}</td>
+                    <td className="px-4 py-3 text-stone-500">{b.measurements.length}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex gap-1 justify-end">
+                        <button onClick={() => onSelect(b.id)} className="px-2 py-1 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded flex items-center gap-1 font-medium"><Pencil size={12} /> Ouvrir</button>
+                        <button onClick={() => onDelete(b.id, b.code)} className="px-2 py-1 text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-300 rounded flex items-center gap-1 font-medium"><Trash2 size={12} /> Suppr.</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function BatchDetail({ batch, materials, suppliers, onBack, onUpdateBatch, onEditBatchMeta, onDelete, onAddMeasurement, onEditMeasurement, onDeleteMeasurement }) {
+      const [tab, setTab] = useState('overview');
+      const tol = TOL[batch.stage];
+      const latestMeasurement = batch.measurements[batch.measurements.length - 1];
+      const elapsed = daysBetween(batch.startDate, Date.now());
+      const progress = Math.min(100, (elapsed / batch.plannedDuration) * 100);
+
+      const chartData = batch.measurements.map(m => ({
+        time: new Date(m.timestamp).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }),
+        temperature: m.temperature != null ? +m.temperature.toFixed(2) : null,
+        ph: m.ph != null ? +m.ph.toFixed(2) : null,
+        redox: m.redox != null ? +m.redox.toFixed(0) : null,
+        conductivity: m.conductivity != null ? +m.conductivity.toFixed(2) : null,
+        brix: m.brix != null ? +m.brix.toFixed(2) : null,
+      }));
+
+      const updateStatus = (newStatus) => {
+        const updates = { id: batch.id, status: newStatus };
+        if (newStatus === 'Terminé') updates.actualEndDate = Date.now();
+        if (newStatus === 'En cours' && batch.status === 'Planifié') {
+          updates.startDate = Date.now();
+          updates.events = [...batch.events, { timestamp: Date.now(), type: 'demarrage', description: 'Batch démarré' }];
+        }
+        onUpdateBatch(updates);
+      };
+
+      const toggleGmp = (idx) => {
+        const checklist = batch.gmpChecklist.map((c, i) => i === idx ? { ...c, checked: !c.checked, checkedAt: !c.checked ? Date.now() : null } : c);
+        onUpdateBatch({ id: batch.id, gmpChecklist: checklist });
+      };
+
+      const gmpComplete = batch.gmpChecklist.filter(c => c.checked).length;
+
+      return (
+        <div className="p-8">
+          <button onClick={onBack} className="text-sm text-stone-600 hover:text-stone-900 flex items-center gap-1 mb-4">
+            <ChevronLeft size={16} /> Retour aux batchs
+          </button>
+          <header className="flex items-start justify-between mb-6 gap-4">
+            <div>
+              <div className="flex items-center gap-3 mb-1 flex-wrap">
+                <h1 className="text-2xl font-semibold">{batch.code}</h1>
+                <span className={`text-xs px-2 py-1 rounded ${batch.stage === 'F1' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>{batch.stage}</span>
+                <span className={`text-xs px-2.5 py-1 rounded-full ring-1 ${STATUS_STYLE[batch.status]}`}>{batch.status}</span>
+              </div>
+              <p className="text-sm text-stone-500">Opérateur : {batch.operatorName} · Démarré le {fmtDate(batch.startDate)} · Durée prévue : {batch.plannedDuration} j</p>
+              {batch.notes && <p className="text-sm text-stone-600 mt-2 italic">{batch.notes}</p>}
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <select value={batch.status} onChange={(e) => updateStatus(e.target.value)} className="text-sm border border-stone-300 rounded-md px-3 py-1.5 bg-white">
+                {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <button onClick={onEditBatchMeta} className="px-3 py-1.5 text-sm text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-md flex items-center gap-1 font-medium"><Pencil size={14} /> Modifier</button>
+              <button onClick={onDelete} className="px-3 py-1.5 text-sm text-red-700 bg-red-50 hover:bg-red-100 border border-red-300 rounded-md flex items-center gap-1 font-medium"><Trash2 size={14} /> Supprimer</button>
+            </div>
+          </header>
+
+          {batch.status === 'En cours' && (
+            <div className="bg-white border border-stone-200 rounded-lg p-4 mb-6">
+              <div className="flex justify-between text-sm mb-2">
+                <span>Avancement</span>
+                <span className="tabular-nums text-stone-600">Jour {elapsed}/{batch.plannedDuration}</span>
+              </div>
+              <div className="h-2 bg-stone-100 rounded-full">
+                <div className="h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${progress}%` }} />
+              </div>
+            </div>
+          )}
+
+          {(batch.containerVolume != null || batch.f1VolumeAdded != null || batch.yieldKg != null) && (
+            <div className="bg-white border border-stone-200 rounded-lg p-4 mb-6">
+              <div className="grid grid-cols-4 gap-4 text-sm">
+                <div>
+                  <div className="text-xs uppercase tracking-wide text-stone-500 mb-1">{batch.stage === 'F1' ? 'Volume du fût' : 'Volume de la cuve'}</div>
+                  <div className="tabular-nums text-stone-900 font-medium">{batch.containerVolume != null ? `${batch.containerVolume} L` : '—'}</div>
+                </div>
+                {batch.stage === 'FermoLit' && (
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-stone-500 mb-1">F1 ajouté</div>
+                    <div className="tabular-nums text-stone-900 font-medium">{batch.f1VolumeAdded != null ? `${batch.f1VolumeAdded} L` : '—'}</div>
+                  </div>
+                )}
+                <div>
+                  <div className="text-xs uppercase tracking-wide text-stone-500 mb-1">T° cible</div>
+                  <div className="tabular-nums text-stone-900 font-medium">{batch.targetTemp} °C</div>
+                </div>
+                {batch.yieldKg != null && (
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-stone-500 mb-1">Rendement</div>
+                    <div className="tabular-nums text-stone-900 font-medium">{batch.yieldKg} kg</div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="border-b border-stone-200 mb-6">
+            <div className="flex gap-1 flex-wrap">
+              {[
+                { id: 'overview', label: "Vue d'ensemble" },
+                { id: 'params', label: `Paramètres (${batch.measurements.length})` },
+                { id: 'materials', label: 'Matières premières' },
+                { id: 'gmp', label: `Conformité GMP (${gmpComplete}/${batch.gmpChecklist.length})` },
+                { id: 'events', label: `Journal (${batch.events.length})` },
+              ].map(t => (
+                <button key={t.id} onClick={() => setTab(t.id)} className={`px-4 py-2.5 text-sm border-b-2 ${tab === t.id ? 'border-emerald-600 text-emerald-700 font-medium' : 'border-transparent text-stone-500 hover:text-stone-900'}`}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {tab === 'overview' && (
+            <div className="grid grid-cols-5 gap-4">
+              {Object.entries(tol).map(([key, t]) => {
+                const val = latestMeasurement?.[key];
+                const status = val != null ? checkTol(batch.stage, key, val) : 'unknown';
+                return (
+                  <div key={key} className={`p-4 rounded-lg border ${status === 'out' ? 'bg-red-50 border-red-200' : status === 'ok' ? 'bg-white border-stone-200' : 'bg-stone-50 border-stone-200'}`}>
+                    <div className="text-xs uppercase tracking-wide text-stone-500 mb-1">{t.label}</div>
+                    <div className={`text-2xl font-semibold tabular-nums ${status === 'out' ? 'text-red-700' : 'text-stone-900'}`}>
+                      {val != null ? val.toFixed(2) : '—'}
+                      <span className="text-sm ml-1 text-stone-400">{t.unit}</span>
+                    </div>
+                    <div className="text-xs text-stone-400 mt-1 tabular-nums">Cible {t.target}{t.unit} · {t.min}–{t.max}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {tab === 'params' && (
+            <div>
+              <div className="flex justify-end mb-4">
+                <button onClick={onAddMeasurement} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-md text-sm flex items-center gap-2"><Plus size={16} /> Nouvelle mesure</button>
+              </div>
+              {chartData.length > 0 ? (
+                <>
+                  <div className="space-y-4 mb-6">
+                    {['temperature', 'ph', 'brix', 'conductivity', 'redox'].map(param => (
+                      <div key={param} className="bg-white border border-stone-200 rounded-lg p-4">
+                        <div className="flex justify-between items-center mb-3">
+                          <h3 className="text-sm font-medium">{tol[param].label} <span className="text-stone-400 font-normal">({tol[param].unit || '—'})</span></h3>
+                          <span className="text-xs text-stone-500 tabular-nums">Cible : {tol[param].target}{tol[param].unit}</span>
+                        </div>
+                        <div style={{ height: 160 }}>
+                          <ResponsiveContainer>
+                            <LineChart data={chartData} margin={{ top: 5, right: 10, bottom: 5, left: 0 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" />
+                              <XAxis dataKey="time" tick={{ fontSize: 11 }} stroke="#a8a29e" />
+                              <YAxis tick={{ fontSize: 11 }} stroke="#a8a29e" domain={['auto', 'auto']} />
+                              <Tooltip contentStyle={{ fontSize: 12, borderRadius: 6, border: '1px solid #e7e5e4' }} />
+                              <Line type="monotone" dataKey={param} stroke="#059669" strokeWidth={2} dot={{ r: 3 }} connectNulls />
+                            </LineChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="bg-white border border-stone-200 rounded-lg overflow-x-auto">
+                    <div className="px-4 py-3 border-b border-stone-200 bg-stone-50">
+                      <h3 className="text-sm font-medium">Historique des mesures</h3>
+                    </div>
+                    <table className="w-full text-sm min-w-[800px]">
+                      <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+                        <tr>
+                          <th className="text-left px-4 py-2">Date/heure</th>
+                          <th className="text-right px-3 py-2">T° (°C)</th>
+                          <th className="text-right px-3 py-2">pH</th>
+                          <th className="text-right px-3 py-2">Brix (°Bx)</th>
+                          <th className="text-right px-3 py-2">Cond. (mS/cm)</th>
+                          <th className="text-right px-3 py-2">Redox (mV)</th>
+                          <th className="text-left px-3 py-2">Notes</th>
+                          <th className="px-3 py-2 w-32"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-100">
+                        {batch.measurements.map((m, idx) => (
+                          <tr key={idx} className="hover:bg-stone-50">
+                            <td className="px-4 py-2 text-stone-600 tabular-nums whitespace-nowrap">{fmtDateTime(m.timestamp)}</td>
+                            {PARAMS.map(p => {
+                              const v = m[p];
+                              const status = checkTol(batch.stage, p, v);
+                              return (
+                                <td key={p} className={`px-3 py-2 text-right tabular-nums ${status === 'out' ? 'text-red-700 font-medium' : 'text-stone-700'}`}>
+                                  {v != null ? (p === 'redox' ? v.toFixed(0) : v.toFixed(2)) : '—'}
+                                </td>
+                              );
+                            })}
+                            <td className="px-3 py-2 text-stone-500 text-xs max-w-xs truncate">{m.notes || '—'}</td>
+                            <td className="px-3 py-2">
+                              <div className="flex gap-1 justify-end">
+                                <button onClick={() => onEditMeasurement(idx, m)} className="px-2 py-1 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded font-medium"><Pencil size={12} /></button>
+                                <button onClick={() => onDeleteMeasurement(idx)} className="px-2 py-1 text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-300 rounded font-medium"><Trash2 size={12} /></button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <div className="bg-white border border-stone-200 rounded-lg p-12 text-center text-stone-400 text-sm">Aucune mesure enregistrée. Cliquez sur "Nouvelle mesure" pour démarrer.</div>
+              )}
+            </div>
+          )}
+
+          {tab === 'materials' && (
+            <div className="bg-white border border-stone-200 rounded-lg overflow-x-auto">
+              {batch.materialsConsumed.length === 0 ? (
+                <div className="p-12 text-center text-stone-400 text-sm">Aucune matière première associée à ce batch.</div>
+              ) : (
+                <table className="w-full text-sm">
+                  <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+                    <tr><th className="text-left px-4 py-3">Matière</th><th className="text-left px-4 py-3">Lot</th><th className="text-left px-4 py-3">Quantité</th><th className="text-left px-4 py-3">Fournisseur</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {batch.materialsConsumed.map((c, i) => {
+                      const m = materials.find(x => x.id === c.materialId);
+                      if (!m) return <tr key={i}><td className="px-4 py-3 text-stone-400" colSpan="4">Matière supprimée — qté {c.quantity} {c.unit}</td></tr>;
+                      const t = matType(m.typeId);
+                      const sup = suppliers.find(s => s.id === m.supplierId);
+                      return (
+                        <tr key={i}>
+                          <td className="px-4 py-3 font-medium">{t?.name}</td>
+                          <td className="px-4 py-3 text-stone-600 font-mono text-xs">{m.lotNumber}</td>
+                          <td className="px-4 py-3 tabular-nums">{c.quantity} {c.unit}</td>
+                          <td className="px-4 py-3 text-stone-600">{sup?.name || '—'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {tab === 'gmp' && (
+            <div className="bg-white border border-stone-200 rounded-lg p-2">
+              {batch.gmpChecklist.map((c, i) => (
+                <label key={i} className="flex items-start gap-3 p-3 hover:bg-stone-50 rounded cursor-pointer">
+                  <input type="checkbox" checked={c.checked} onChange={() => toggleGmp(i)} className="mt-0.5 w-4 h-4 accent-emerald-600" />
+                  <div className="flex-1">
+                    <div className={`text-sm ${c.checked ? 'text-stone-500 line-through' : 'text-stone-900'}`}>{c.item}</div>
+                    {c.checkedAt && <div className="text-xs text-stone-400 mt-0.5">Validé le {fmtDateTime(c.checkedAt)}</div>}
+                  </div>
+                </label>
+              ))}
+            </div>
+          )}
+
+          {tab === 'events' && (
+            <div className="bg-white border border-stone-200 rounded-lg p-4">
+              {batch.events.length === 0 ? (
+                <p className="text-sm text-stone-400 text-center py-8">Aucun événement enregistré.</p>
+              ) : (
+                <div className="space-y-3">
+                  {[...batch.events].reverse().map((e, i) => (
+                    <div key={i} className="flex gap-3">
+                      <div className="w-2 h-2 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
+                      <div>
+                        <div className="text-sm text-stone-900">{e.description}</div>
+                        <div className="text-xs text-stone-500">{fmtDateTime(e.timestamp)} · {e.type}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function SuppliersList({ suppliers, materials, onNew, onEdit, onDelete }) {
+      return (
+        <div className="p-8">
+          <header className="flex items-center justify-between mb-6">
+            <div>
+              <h1 className="text-2xl font-semibold">Fournisseurs</h1>
+              <p className="text-sm text-stone-500 mt-1">{suppliers.length} fournisseur{suppliers.length > 1 ? 's' : ''} référencé{suppliers.length > 1 ? 's' : ''} · Distances calculées depuis {VINDRY}</p>
+            </div>
+            <button onClick={onNew} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-md text-sm font-medium flex items-center gap-2"><Plus size={16} /> Nouveau fournisseur</button>
+          </header>
+          <div className="bg-white rounded-lg border border-stone-200 overflow-x-auto">
+            <table className="w-full text-sm min-w-[1000px]">
+              <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+                <tr>
+                  <th className="text-left px-4 py-3">Nom</th>
+                  <th className="text-left px-4 py-3">Adresse</th>
+                  <th className="text-left px-4 py-3">Distance</th>
+                  <th className="text-left px-4 py-3">Contact</th>
+                  <th className="text-left px-4 py-3">Lots actifs</th>
+                  <th className="text-left px-4 py-3">Notes</th>
+                  <th className="px-4 py-3 w-44"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {suppliers.length === 0 ? (
+                  <tr><td colSpan="7" className="px-4 py-12 text-center text-stone-400">Aucun fournisseur. Ajoutez-en un pour commencer.</td></tr>
+                ) : suppliers.map(s => {
+                  const lots = materials.filter(m => m.supplierId === s.id);
+                  return (
+                    <tr key={s.id} className="hover:bg-stone-50">
+                      <td className="px-4 py-3 font-medium">{s.name}</td>
+                      <td className="px-4 py-3 text-stone-600"><div className="flex items-center gap-1"><MapPin size={12} className="text-stone-400" />{s.address || '—'}</div></td>
+                      <td className="px-4 py-3 text-stone-600 tabular-nums"><div className="flex items-center gap-1"><Truck size={12} className="text-stone-400" />{s.distanceKm} km</div></td>
+                      <td className="px-4 py-3 text-stone-600 text-xs">
+                        {s.contactName && <div>{s.contactName}</div>}
+                        {s.contactPhone && <div className="flex items-center gap-1 text-stone-500"><Phone size={11} />{s.contactPhone}</div>}
+                        {s.contactEmail && <div className="flex items-center gap-1 text-stone-500"><Mail size={11} />{s.contactEmail}</div>}
+                        {!s.contactName && !s.contactPhone && !s.contactEmail && '—'}
+                      </td>
+                      <td className="px-4 py-3 text-stone-600 tabular-nums">{lots.length}</td>
+                      <td className="px-4 py-3 text-stone-500 text-xs max-w-xs truncate">{s.notes || '—'}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex gap-1 justify-end">
+                          <button onClick={() => onEdit(s)} className="px-2 py-1 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded flex items-center gap-1 font-medium"><Pencil size={12} /> Modifier</button>
+                          <button onClick={() => onDelete(s.id)} className="px-2 py-1 text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-300 rounded flex items-center gap-1 font-medium"><Trash2 size={12} /> Suppr.</button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function MaterialsList({ materials, suppliers, onNew, onEdit, onDelete }) {
+      return (
+        <div className="p-8">
+          <header className="flex items-center justify-between mb-6">
+            <div>
+              <h1 className="text-2xl font-semibold">Matières premières</h1>
+              <p className="text-sm text-stone-500 mt-1">{materials.length} lot{materials.length > 1 ? 's' : ''} en stock · Site : {VINDRY}</p>
+            </div>
+            <button onClick={onNew} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-md text-sm font-medium flex items-center gap-2"><Plus size={16} /> Nouveau lot</button>
+          </header>
+          <div className="mb-6">
+            <h2 className="text-sm uppercase tracking-wide text-stone-500 font-medium mb-3">Stock par type</h2>
+            <div className="grid grid-cols-5 gap-3">
+              {MAT_TYPES.map(t => {
+                const total = totalStockForType(materials, t.id);
+                const lots = materials.filter(m => m.typeId === t.id);
+                const activeLots = lots.filter(m => m.quantityRemaining > 0).length;
+                return (
+                  <div key={t.id} className="bg-white border border-stone-200 rounded-lg p-4">
+                    <div className="flex items-center gap-2 mb-2">
+                      <div className="w-2 h-2 rounded-full" style={{ background: t.color }}></div>
+                      <span className="text-xs font-medium text-stone-700">{t.name}</span>
+                    </div>
+                    <div className="text-xl font-semibold tabular-nums text-stone-900">{total.toFixed(1)} <span className="text-sm font-normal text-stone-500">{t.unit}</span></div>
+                    <div className="text-xs text-stone-500 mt-1">{activeLots} lot{activeLots > 1 ? 's' : ''} actif{activeLots > 1 ? 's' : ''} · {t.usedIn.join(' + ')}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <h2 className="text-sm uppercase tracking-wide text-stone-500 font-medium mb-3">Détail des lots</h2>
+          <div className="bg-white rounded-lg border border-stone-200 overflow-x-auto">
+            <table className="w-full text-sm min-w-[1100px]">
+              <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+                <tr>
+                  <th className="text-left px-4 py-3">Lot</th>
+                  <th className="text-left px-4 py-3">Nature</th>
+                  <th className="text-left px-4 py-3">Fournisseur</th>
+                  <th className="text-left px-4 py-3">Distance</th>
+                  <th className="text-left px-4 py-3">Stock</th>
+                  <th className="text-left px-4 py-3">Qualité</th>
+                  <th className="text-left px-4 py-3">Livré le</th>
+                  <th className="px-4 py-3 w-44"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {materials.length === 0 ? (
+                  <tr><td colSpan="8" className="px-4 py-12 text-center text-stone-400">Aucune matière première</td></tr>
+                ) : materials.map(m => {
+                  const t = matType(m.typeId);
+                  const sup = suppliers.find(s => s.id === m.supplierId);
+                  const pct = (m.quantityRemaining / m.initialQuantity) * 100;
+                  return (
+                    <tr key={m.id} className="hover:bg-stone-50">
+                      <td className="px-4 py-3 font-mono text-xs text-stone-700">{m.lotNumber}</td>
+                      <td className="px-4 py-3"><div className="flex items-center gap-2"><div className="w-2 h-2 rounded-full" style={{ background: t?.color }}></div><span className="font-medium">{t?.name}</span></div></td>
+                      <td className="px-4 py-3">
+                        <div className="text-stone-900">{sup?.name || '— Inconnu'}</div>
+                        <div className="text-xs text-stone-500 flex items-center gap-1"><MapPin size={11} />{sup?.address || '—'}</div>
+                      </td>
+                      <td className="px-4 py-3 text-stone-600 tabular-nums"><div className="flex items-center gap-1"><Truck size={12} />{sup?.distanceKm ?? 0} km</div></td>
+                      <td className="px-4 py-3">
+                        <div className="tabular-nums text-stone-900">{m.quantityRemaining.toFixed(1)} / {m.initialQuantity} {m.unit}</div>
+                        <div className="h-1 bg-stone-100 rounded-full mt-1 w-24"><div className={`h-full rounded-full ${pct < 25 ? 'bg-red-500' : pct < 50 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${pct}%` }} /></div>
+                      </td>
+                      <td className="px-4 py-3 text-stone-600 text-xs max-w-xs">{m.quality}</td>
+                      <td className="px-4 py-3 text-stone-600 tabular-nums">{fmtDate(m.deliveryDate)}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex gap-1 justify-end">
+                          <button onClick={() => onEdit(m)} className="px-2 py-1 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded flex items-center gap-1 font-medium"><Pencil size={12} /> Modifier</button>
+                          <button onClick={() => onDelete(m.id)} className="px-2 py-1 text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-300 rounded flex items-center gap-1 font-medium"><Trash2 size={12} /> Suppr.</button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function Modal({ title, children, onClose, maxWidth = 'max-w-lg' }) {
+      return (
+        <div className="fixed inset-0 bg-stone-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
+          <div className={`bg-white rounded-lg shadow-xl w-full ${maxWidth} max-h-[90vh] overflow-y-auto`} onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200">
+              <h2 className="font-semibold">{title}</h2>
+              <button onClick={onClose} className="text-stone-400 hover:text-stone-700"><X size={18} /></button>
+            </div>
+            <div className="p-5">{children}</div>
+          </div>
+        </div>
+      );
+    }
+
+    function Field({ label, children, hint }) {
+      return (
+        <div>
+          <label className="block text-xs font-medium text-stone-700 mb-1">{label}</label>
+          {children}
+          {hint && <p className="text-xs text-stone-400 mt-1">{hint}</p>}
+        </div>
+      );
+    }
+
+    const inputCls = "w-full border border-stone-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500";
+
+    function SupplierModal({ initial, onClose, onSave, showToast }) {
+      const isEdit = !!initial;
+      const [name, setName] = useState(initial?.name || '');
+      const [address, setAddress] = useState(initial?.address || '');
+      const [distanceKm, setDistanceKm] = useState(initial?.distanceKm ?? '');
+      const [contactName, setContactName] = useState(initial?.contactName || '');
+      const [contactPhone, setContactPhone] = useState(initial?.contactPhone || '');
+      const [contactEmail, setContactEmail] = useState(initial?.contactEmail || '');
+      const [notes, setNotes] = useState(initial?.notes || '');
+
+      const submit = () => {
+        if (!name.trim()) { showToast('Renseignez au minimum le nom du fournisseur.', 'error'); return; }
+        onSave({
+          id: initial?.id || genId('sup'),
+          name: name.trim(), address: address.trim(),
+          distanceKm: +distanceKm || 0,
+          contactName: contactName.trim(), contactPhone: contactPhone.trim(), contactEmail: contactEmail.trim(),
+          notes: notes.trim(),
+        });
+      };
+
+      return (
+        <Modal title={isEdit ? `Modifier ${initial.name}` : 'Nouveau fournisseur'} onClose={onClose} maxWidth="max-w-2xl">
+          <div className="space-y-4">
+            <Field label="Nom du fournisseur *"><input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="ex : Moulin Marion" /></Field>
+            <Field label="Adresse"><input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} placeholder="ex : Pont-de-Vaux, Ain (01)" /></Field>
+            <Field label={`Distance jusqu'à ${VINDRY} (km)`} hint="Sert au calcul de l'empreinte logistique"><input type="number" min="0" value={distanceKm} onChange={(e) => setDistanceKm(e.target.value)} className={inputCls} /></Field>
+            <div className="pt-2 border-t border-stone-100">
+              <h3 className="text-xs uppercase tracking-wide text-stone-500 mb-3">Contact (optionnel)</h3>
+              <div className="space-y-3">
+                <Field label="Nom du contact"><input value={contactName} onChange={(e) => setContactName(e.target.value)} className={inputCls} /></Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Téléphone"><input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} className={inputCls} /></Field>
+                  <Field label="Email"><input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} className={inputCls} /></Field>
+                </div>
+              </div>
+            </div>
+            <Field label="Notes"><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows="3" className={inputCls} placeholder="Conditions de livraison, certifications..." /></Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={onClose} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-md">Annuler</button>
+              <button onClick={submit} className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-medium">{isEdit ? 'Enregistrer' : 'Ajouter le fournisseur'}</button>
+            </div>
+          </div>
+        </Modal>
+      );
+    }
+
+    function NewBatchModal({ materials, suppliers, batches, onClose, onCreate, showToast }) {
+      const [stage, setStage] = useState('F1');
+      const [operator, setOperator] = useState('');
+      const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
+      const [duration, setDuration] = useState(30);
+      const [containerVolume, setContainerVolume] = useState('');
+      const [f1VolumeAdded, setF1VolumeAdded] = useState('');
+      const [notes, setNotes] = useState('');
+      const [requested, setRequested] = useState({});
+
+      useEffect(() => {
+        setDuration(stage === 'F1' ? 30 : 7);
+        setRequested({});
+        setF1VolumeAdded('');
+      }, [stage]);
+
+      const typesForStage = MAT_TYPES.filter(t => t.usedIn.includes(stage));
+
+      const allocationsByType = typesForStage.map(t => {
+        const qty = +requested[t.id] || 0;
+        const total = totalStockForType(materials, t.id);
+        if (qty <= 0) return { type: t, qty: 0, total, allocations: [], shortage: 0 };
+        const { allocations, shortage } = allocateFIFO(materials, t.id, qty);
+        return { type: t, qty, total, allocations, shortage };
+      });
+
+      const hasShortage = allocationsByType.some(a => a.shortage > 0);
+
+      const submit = () => {
+        if (!operator) { showToast("Renseignez l'opérateur.", 'error'); return; }
+        if (hasShortage) { showToast("Stock insuffisant pour certaines matières.", 'error'); return; }
+        const consumed = [];
+        allocationsByType.forEach(a => {
+          a.allocations.forEach(al => {
+            consumed.push({ materialId: al.materialId, quantity: al.quantity, unit: al.unit });
+          });
+        });
+        const updatedMaterials = materials.map(m => {
+          const taken = consumed.filter(c => c.materialId === m.id).reduce((s, c) => s + c.quantity, 0);
+          if (taken === 0) return m;
+          return { ...m, quantityRemaining: Math.max(0, m.quantityRemaining - taken) };
+        });
+        const newBatch = {
+          id: genId('btc'), code: genCode(stage, batches), stage, status: 'Planifié',
+          operatorName: operator, startDate: new Date(startDate).getTime(),
+          plannedDuration: +duration, actualEndDate: null,
+          targetTemp: stage === 'F1' ? 26 : 28,
+          containerVolume: containerVolume !== '' ? +containerVolume : null,
+          f1VolumeAdded: stage === 'FermoLit' && f1VolumeAdded !== '' ? +f1VolumeAdded : null,
+          materialsConsumed: consumed, yieldKg: null, measurements: [],
+          events: [{ timestamp: Date.now(), type: 'creation', description: 'Batch créé' }],
+          gmpChecklist: GMP.map(item => ({ item, checked: false, checkedAt: null })),
+          notes,
+        };
+        onCreate(newBatch, updatedMaterials);
+      };
+
+      return (
+        <Modal title="Nouveau batch" onClose={onClose} maxWidth="max-w-2xl">
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Étape de fermentation">
+                <div className="flex gap-2">
+                  <button onClick={() => setStage('F1')} className={`flex-1 py-2 rounded-md border text-sm ${stage === 'F1' ? 'bg-amber-100 border-amber-400 text-amber-800 font-medium' : 'border-stone-300 text-stone-600'}`}>F1 — Solide, 26°C, 30j</button>
+                  <button onClick={() => setStage('FermoLit')} className={`flex-1 py-2 rounded-md border text-sm ${stage === 'FermoLit' ? 'bg-emerald-100 border-emerald-400 text-emerald-800 font-medium' : 'border-stone-300 text-stone-600'}`}>FermoLit — Liquide, 5–10j</button>
+                </div>
+              </Field>
+              <Field label="Opérateur"><input value={operator} onChange={(e) => setOperator(e.target.value)} className={inputCls} placeholder="Nom de l'opérateur" /></Field>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Date de démarrage prévue"><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={inputCls} /></Field>
+              <Field label="Durée prévue (jours)"><input type="number" min="1" value={duration} onChange={(e) => setDuration(e.target.value)} className={inputCls} /></Field>
+            </div>
+            <div className={`grid ${stage === 'FermoLit' ? 'grid-cols-2' : 'grid-cols-1'} gap-4`}>
+              <Field label={stage === 'F1' ? 'Volume du fût utilisé (L)' : 'Volume de la cuve utilisée (L)'}><input type="number" min="0" step="0.1" value={containerVolume} onChange={(e) => setContainerVolume(e.target.value)} className={inputCls} placeholder={stage === 'F1' ? 'ex : 200' : 'ex : 1000'} /></Field>
+              {stage === 'FermoLit' && (
+                <Field label="Volume de F1 ajouté (L)"><input type="number" min="0" step="0.1" value={f1VolumeAdded} onChange={(e) => setF1VolumeAdded(e.target.value)} className={inputCls} placeholder="ex : 150" /></Field>
+              )}
+            </div>
+            <Field label="Matières premières à utiliser" hint="Saisissez la quantité par type. Les lots les plus anciens sont consommés en priorité (FIFO).">
+              <div className="border border-stone-200 rounded-md divide-y divide-stone-100">
+                {typesForStage.map(t => {
+                  const total = totalStockForType(materials, t.id);
+                  const qty = +requested[t.id] || 0;
+                  const { allocations, shortage } = qty > 0 ? allocateFIFO(materials, t.id, qty) : { allocations: [], shortage: 0 };
+                  return (
+                    <div key={t.id} className="px-3 py-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-2 h-2 rounded-full shrink-0" style={{ background: t.color }}></div>
+                        <div className="flex-1">
+                          <div className="text-sm font-medium">{t.name}</div>
+                          <div className="text-xs text-stone-500 tabular-nums">Stock total : {total.toFixed(1)} {t.unit}</div>
+                        </div>
+                        <input type="number" min="0" step="0.1" value={requested[t.id] || ''} onChange={(e) => setRequested({ ...requested, [t.id]: e.target.value })} placeholder="0" className={`w-24 border rounded px-2 py-1 text-sm text-right tabular-nums ${shortage > 0 ? 'border-red-400 bg-red-50' : 'border-stone-300'}`} />
+                        <span className="text-xs text-stone-500 w-6">{t.unit}</span>
+                      </div>
+                      {allocations.length > 0 && (
+                        <div className="mt-2 ml-5 text-xs text-stone-600 space-y-0.5">
+                          {allocations.map((a, i) => {
+                            const lot = materials.find(m => m.id === a.materialId);
+                            const sup = lot ? suppliers.find(s => s.id === lot.supplierId) : null;
+                            return (
+                              <div key={i} className="flex items-center gap-2">
+                                <span className="text-stone-400">↳</span>
+                                <span className="font-mono">{a.lotNumber}</span>
+                                <span className="text-stone-400">·</span>
+                                <span>{sup?.name || '—'}</span>
+                                <span className="text-stone-400">→</span>
+                                <span className="tabular-nums font-medium">{a.quantity.toFixed(1)} {a.unit}</span>
+                              </div>
+                            );
+                          })}
+                          {shortage > 0 && <div className="text-red-600 font-medium mt-1">⚠ Stock insuffisant : il manque {shortage.toFixed(1)} {t.unit}</div>}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </Field>
+            <Field label="Notes (optionnel)"><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows="2" className={inputCls} placeholder="Observations, remarques..." /></Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={onClose} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-md">Annuler</button>
+              <button onClick={submit} disabled={hasShortage} className={`px-4 py-2 text-sm text-white rounded-md font-medium ${hasShortage ? 'bg-stone-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-700'}`}>Créer le batch</button>
+            </div>
+          </div>
+        </Modal>
+      );
+    }
+
+    function EditBatchModal({ batch, onClose, onSave }) {
+      const [code, setCode] = useState(batch.code);
+      const [operator, setOperator] = useState(batch.operatorName);
+      const [startDate, setStartDate] = useState(toDateInput(batch.startDate));
+      const [duration, setDuration] = useState(batch.plannedDuration);
+      const [targetTemp, setTargetTemp] = useState(batch.targetTemp);
+      const [containerVolume, setContainerVolume] = useState(batch.containerVolume ?? '');
+      const [f1VolumeAdded, setF1VolumeAdded] = useState(batch.f1VolumeAdded ?? '');
+      const [yieldKg, setYieldKg] = useState(batch.yieldKg ?? '');
+      const [notes, setNotes] = useState(batch.notes || '');
+
+      const submit = () => {
+        onSave({
+          code, operatorName: operator, startDate: new Date(startDate).getTime(),
+          plannedDuration: +duration, targetTemp: +targetTemp,
+          containerVolume: containerVolume !== '' ? +containerVolume : null,
+          f1VolumeAdded: batch.stage === 'FermoLit' && f1VolumeAdded !== '' ? +f1VolumeAdded : null,
+          yieldKg: yieldKg !== '' ? +yieldKg : null,
+          notes,
+        });
+      };
+
+      return (
+        <Modal title={`Modifier le batch ${batch.code}`} onClose={onClose} maxWidth="max-w-xl">
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Code du batch"><input value={code} onChange={(e) => setCode(e.target.value)} className={inputCls} /></Field>
+              <Field label="Opérateur"><input value={operator} onChange={(e) => setOperator(e.target.value)} className={inputCls} /></Field>
+            </div>
+            <div className="grid grid-cols-3 gap-4">
+              <Field label="Date de démarrage"><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={inputCls} /></Field>
+              <Field label="Durée (jours)"><input type="number" min="1" value={duration} onChange={(e) => setDuration(e.target.value)} className={inputCls} /></Field>
+              <Field label="T° cible (°C)"><input type="number" step="0.5" value={targetTemp} onChange={(e) => setTargetTemp(e.target.value)} className={inputCls} /></Field>
+            </div>
+            <div className={`grid ${batch.stage === 'FermoLit' ? 'grid-cols-2' : 'grid-cols-1'} gap-4`}>
+              <Field label={batch.stage === 'F1' ? 'Volume du fût (L)' : 'Volume de la cuve (L)'}><input type="number" min="0" step="0.1" value={containerVolume} onChange={(e) => setContainerVolume(e.target.value)} className={inputCls} placeholder="—" /></Field>
+              {batch.stage === 'FermoLit' && <Field label="Volume de F1 ajouté (L)"><input type="number" min="0" step="0.1" value={f1VolumeAdded} onChange={(e) => setF1VolumeAdded(e.target.value)} className={inputCls} placeholder="—" /></Field>}
+            </div>
+            <Field label="Rendement final (kg) — si terminé"><input type="number" step="0.1" value={yieldKg} onChange={(e) => setYieldKg(e.target.value)} className={inputCls} placeholder="—" /></Field>
+            <Field label="Notes"><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows="3" className={inputCls} /></Field>
+            <div className="bg-amber-50 border border-amber-200 text-xs text-amber-800 rounded-md p-3">Note : l'étape (F1 / FermoLit) et les matières premières consommées ne sont pas modifiables pour préserver la traçabilité.</div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={onClose} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-md">Annuler</button>
+              <button onClick={submit} className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-medium">Enregistrer</button>
+            </div>
+          </div>
+        </Modal>
+      );
+    }
+
+    function MaterialModal({ initial, suppliers, onClose, onSave, showToast }) {
+      const isEdit = !!initial;
+      const [typeId, setTypeId] = useState(initial?.typeId || 'son_ble');
+      const [lotNumber, setLotNumber] = useState(initial?.lotNumber || '');
+      const [supplierId, setSupplierId] = useState(initial?.supplierId || (suppliers[0]?.id || ''));
+      const [initialQuantity, setInitialQuantity] = useState(initial?.initialQuantity ?? '');
+      const [quantityRemaining, setQuantityRemaining] = useState(initial?.quantityRemaining ?? '');
+      const [quality, setQuality] = useState(initial?.quality || '');
+      const [deliveryDate, setDeliveryDate] = useState(initial ? toDateInput(initial.deliveryDate) : new Date().toISOString().slice(0, 10));
+      const t = matType(typeId);
+
+      useEffect(() => {
+        if (!isEdit) setQuantityRemaining(initialQuantity);
+      }, [initialQuantity, isEdit]);
+
+      const submit = () => {
+        if (!lotNumber || !supplierId || initialQuantity === '') { showToast('Renseignez au minimum lot, fournisseur et quantité initiale.', 'error'); return; }
+        const initQ = +initialQuantity;
+        const remQ = quantityRemaining !== '' ? +quantityRemaining : initQ;
+        onSave({
+          id: initial?.id || genId('mat'),
+          typeId, lotNumber, supplierId,
+          weight: t.unit === 'kg' ? initQ : null,
+          volume: t.unit === 'L' ? initQ : null,
+          quality, deliveryDate: new Date(deliveryDate).getTime(),
+          quantityRemaining: remQ, initialQuantity: initQ, unit: t.unit,
+        });
+      };
+
+      return (
+        <Modal title={isEdit ? `Modifier le lot ${initial.lotNumber}` : 'Nouveau lot de matière première'} onClose={onClose} maxWidth="max-w-2xl">
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Nature"><select value={typeId} onChange={(e) => setTypeId(e.target.value)} className={inputCls} disabled={isEdit}>{MAT_TYPES.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+              <Field label="Numéro de lot"><input value={lotNumber} onChange={(e) => setLotNumber(e.target.value)} className={inputCls} placeholder="ex : SB-2026-043" /></Field>
+            </div>
+            <Field label="Fournisseur" hint="Pour ajouter un nouveau fournisseur, allez dans le module Fournisseurs.">
+              {suppliers.length === 0 ? (
+                <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-2">Aucun fournisseur enregistré. Créez-en un d'abord.</div>
+              ) : (
+                <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputCls}>{suppliers.map(s => <option key={s.id} value={s.id}>{s.name} — {s.address} ({s.distanceKm} km)</option>)}</select>
+              )}
+            </Field>
+            <div className="grid grid-cols-3 gap-4">
+              <Field label={`Qté initiale (${t.unit})`}><input type="number" min="0" step="0.1" value={initialQuantity} onChange={(e) => setInitialQuantity(e.target.value)} className={inputCls} /></Field>
+              {isEdit && <Field label={`Qté restante (${t.unit})`} hint="Ajustez si différent"><input type="number" min="0" step="0.1" value={quantityRemaining} onChange={(e) => setQuantityRemaining(e.target.value)} className={inputCls} /></Field>}
+              <Field label="Date de livraison"><input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} className={inputCls} /></Field>
+            </div>
+            <Field label="Qualité / spécifications"><input value={quality} onChange={(e) => setQuality(e.target.value)} className={inputCls} placeholder="Grade, certification, particularités..." /></Field>
+            {isEdit && <div className="bg-stone-50 border border-stone-200 text-xs text-stone-600 rounded-md p-3">La nature de la matière première n'est pas modifiable car les batchs existants la référencent par type.</div>}
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={onClose} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-md">Annuler</button>
+              <button onClick={submit} className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-medium">{isEdit ? 'Enregistrer' : 'Ajouter le lot'}</button>
+            </div>
+          </div>
+        </Modal>
+      );
+    }
+
+    function MeasurementModal({ stage, initial, onClose, onSave }) {
+      const isEdit = !!initial;
+      const init = initial?.data;
+      const [timestamp, setTimestamp] = useState(toDateTimeInput(init?.timestamp || Date.now()));
+      const [values, setValues] = useState({
+        temperature: init?.temperature ?? '', ph: init?.ph ?? '',
+        redox: init?.redox ?? '', conductivity: init?.conductivity ?? '',
+        brix: init?.brix ?? '', notes: init?.notes || ''
+      });
+      const tol = TOL[stage];
+
+      const submit = () => {
+        const m = { timestamp: new Date(timestamp).getTime() };
+        PARAMS.forEach(k => { m[k] = values[k] !== '' ? +values[k] : null; });
+        m.notes = values.notes;
+        onSave(m, initial?.idx);
+      };
+
+      return (
+        <Modal title={isEdit ? 'Modifier la mesure' : 'Nouvelle mesure'} onClose={onClose}>
+          <div className="space-y-3">
+            <Field label="Date et heure"><input type="datetime-local" value={timestamp} onChange={(e) => setTimestamp(e.target.value)} className={inputCls} /></Field>
+            {['temperature', 'ph', 'brix', 'conductivity', 'redox'].map(k => {
+              const t = tol[k];
+              const val = values[k];
+              const status = val !== '' && val != null ? checkTol(stage, k, +val) : 'unknown';
+              return (
+                <div key={k} className="flex items-center gap-3">
+                  <label className="text-sm w-32 text-stone-700">{t.label}</label>
+                  <div className="flex-1 flex items-center gap-2">
+                    <input type="number" step="0.01" value={val} onChange={(e) => setValues({ ...values, [k]: e.target.value })} className={`flex-1 border rounded-md px-3 py-1.5 text-sm tabular-nums ${status === 'out' ? 'border-red-400 bg-red-50' : 'border-stone-300'}`} placeholder={`Cible ${t.target}`} />
+                    <span className="text-xs text-stone-500 w-14">{t.unit || '—'}</span>
+                    <span className="text-xs text-stone-400 w-20 tabular-nums">{t.min}–{t.max}</span>
+                  </div>
+                </div>
+              );
+            })}
+            <Field label="Notes"><textarea rows="2" value={values.notes} onChange={(e) => setValues({ ...values, notes: e.target.value })} className={inputCls} placeholder="Observations" /></Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={onClose} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-md">Annuler</button>
+              <button onClick={submit} className="px-4 py-2 text-sm bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-medium">Enregistrer</button>
+            </div>
+          </div>
+        </Modal>
+      );
+    }
+
+    createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
